@@ -910,7 +910,7 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         self.assertIn("** Build thread build-x86_64-variant1 output: **", out)
         self.assertIn("** Build thread build-x86_64-variant2 output: **", out)
 
-    @patch("rift.controller.RiftThread")
+    @patch("rift.threads.RiftThread")
     @patch("rift.package._project.PackageRPM", autospec=PackageRPM)
     def test_action_build_seq(self, mock_pkg_rpm, mock_rift_thread):
         """build --seq runs each architecture and variant without worker threads."""
@@ -1578,7 +1578,7 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # Package is loaded once for the whole matrix
         mock_pkg.load.assert_called_once_with()
 
-    @patch("rift.controller.RiftThread")
+    @patch("rift.threads.RiftThread")
     def test_action_test_seq(self, mock_rift_thread):
         """test --seq does not start any thread."""
         mock_pkg, mock_act = self._setup_action_test_variants(

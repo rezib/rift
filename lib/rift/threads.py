@@ -40,6 +40,7 @@ import time
 import traceback
 
 from rift.test_results import TestResults
+from rift.utils import banner, message
 
 # Python provides standards context managers contextlib.redirect_{stdout,stderr}
 # but they are not thread-safe unfortunately. For redirecting threads
@@ -170,3 +171,33 @@ class RiftThread(threading.Thread):
                 # exception in sys.stderr here to make it land in thread local
                 # buffer.
                 traceback.print_exc(file=sys.stderr)
+
+
+def run_jobs(jobs, label, seq=False, quiet=False):
+    """
+    Run the given jobs and return their merged TestResults in jobs order.
+
+    Each job runs in its own RiftThread with its output bufferized, then printed
+    with label in its banner when thread is joined. When quiet is True, output
+    of succeeding jobs is omitted. When seq is True, jobs run one after the
+    other in the current thread with live output. In both cases, crash of a job
+    is reported as a failure of its case.
+    """
+    results = TestResults()
+
+    if seq:
+        for job in jobs:
+            results.extend(job.run())
+        return results
+
+    threads = [RiftThread(job) for job in jobs]
+    for thread in threads:
+        message(f"Starting {label} thread {thread.name}")
+        thread.start()
+    for thread in threads:
+        thread.join()
+        results.extend(thread.results)
+        if not quiet or not thread.results.global_result:
+            banner(f"{label.capitalize()} thread {thread.name} output:")
+            print(thread.output.getvalue(), end="")
+    return results

@@ -1,13 +1,15 @@
 #
 # Copyright (C) 2026 CEA
 #
+import sys
+import threading
 from io import StringIO
 from unittest.mock import patch
 
 from rift import RiftError
 from rift.config import _DEFAULT_VARIANT
 from rift.test_results import TestCase, TestResults
-from rift.threads import Job, RiftThread
+from rift.threads import Job, RiftThread, run_jobs
 
 from .test_utils import RiftTestCase
 
@@ -80,3 +82,131 @@ class RiftThreadTest(RiftTestCase):
         thread.join()
         self.assertFalse(thread.results.global_result)
         self.assertIn("rift.RiftError: fail", thread.output.getvalue())
+
+
+class RunJobsTest(RiftTestCase):
+    """Tests class for run_jobs()"""
+
+    @staticmethod
+    def _case(name):
+        return TestCase(name, "pkg", _DEFAULT_VARIANT, "x86_64", "rpm")
+
+    def _job(self, name, target=None, success=True):
+        """Return job with default target reporting one result."""
+
+        def default_target():
+            sys.stdout.write(f"output of {name}\n")
+            results = TestResults()
+            if success:
+                results.add_success(self._case(name), 1)
+            else:
+                results.add_failure(self._case(name), 1)
+            return results
+
+        return Job(name, target or default_target, (), self._case(name))
+
+    def test_no_job(self):
+        """Test run_jobs without any job"""
+        results = run_jobs([], "test")
+        self.assertEqual(len(results), 0)
+        self.assertTrue(results.global_result)
+
+    def test_concurrent_and_ordered(self):
+        """Test jobs overlap and results follow jobs order, not completion order"""
+        barrier = threading.Barrier(2, timeout=30)
+        second_done = threading.Event()
+
+        def first():
+            barrier.wait()
+            second_done.wait(30)
+            results = TestResults()
+            results.add_success(self._case("first"), 1)
+            return results
+
+        def second():
+            barrier.wait()
+            results = TestResults()
+            results.add_success(self._case("second"), 1)
+            second_done.set()
+            return results
+
+        results = run_jobs(
+            [self._job("first", first), self._job("second", second)], "t"
+        )
+        self.assertEqual(
+            [result.case.name for result in results.results], ["first", "second"]
+        )
+
+    def test_crash(self):
+        """Test crash of job target is reported as a failure of its case"""
+
+        def crash():
+            raise RuntimeError("crash")
+
+        results = run_jobs([self._job("ko", crash), self._job("ok")], "test")
+        self.assertFalse(results.global_result)
+        self.assertEqual(
+            [(result.case.name, result.value) for result in results.results],
+            [("ko", "Failure"), ("ok", "Success")],
+        )
+        self.assertEqual(results.results[0].err, "crash")
+
+    def test_args(self):
+        """Test target receives job arguments, with and without thread"""
+
+        def target(first, second):
+            results = TestResults()
+            results.add_success(self._case(f"{first}-{second}"), 1)
+            return results
+
+        job = Job("args", target, ("a", "b"), self._case("args"))
+        for seq in (False, True):
+            results = run_jobs([job], "test", seq=seq)
+            self.assertEqual(results.results[0].case.name, "a-b")
+
+    @patch("rift.threads.RiftThread")
+    @patch("sys.stderr", new_callable=StringIO)
+    def test_seq(self, mock_stderr, mock_thread):
+        """Test seq runs jobs in current thread and reports crash as failure"""
+
+        def crash():
+            raise RuntimeError("crash")
+
+        results = run_jobs(
+            [self._job("a"), self._job("ko", crash), self._job("b")], "test", seq=True
+        )
+        mock_thread.assert_not_called()
+        self.assertEqual(
+            [(result.case.name, result.value) for result in results.results],
+            [("a", "Success"), ("ko", "Failure"), ("b", "Success")],
+        )
+        self.assertIn("RuntimeError: crash", mock_stderr.getvalue())
+
+    @patch("builtins.print")
+    @patch("rift.threads.banner")
+    def test_output(self, mock_banner, mock_print):
+        """Test jobs output is printed with label in banner"""
+        run_jobs([self._job("a")], "build")
+        mock_banner.assert_called_once_with("Build thread a output:")
+        mock_print.assert_any_call("output of a\n", end="")
+
+    @patch("rift.threads.banner")
+    def test_quiet(self, mock_banner):
+        """Test quiet omits output of succeeding and keeps failing or crashed jobs"""
+
+        def crash():
+            raise RuntimeError("crash")
+
+        run_jobs(
+            [
+                self._job("ok"),
+                self._job("ko", success=False),
+                self._job("crash", crash),
+            ],
+            "test",
+            quiet=True,
+        )
+        self.assertEqual(
+            [call_.args[0] for call_ in mock_banner.call_args_list],
+            ["Test thread ko output:", "Test thread crash output:"],
+        )

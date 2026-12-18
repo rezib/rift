@@ -63,7 +63,7 @@ from rift.rpm import RPM, Spec
 from rift.sync import RepoSyncFactory
 from rift.test_results import TestCase, TestResults
 from rift.text_table import TextTable
-from rift.threads import Job, RiftThread
+from rift.threads import Job, run_jobs
 from rift.utils import banner, message
 from rift.vm import VM
 from unidiff import parse_unidiff
@@ -783,11 +783,9 @@ def _run_pkg_matrix(args, pkg, archs, stagings, worker, action):
     """
     Run worker for each supported (arch, variant) on a loaded package.
 
-    One Job is created per pair. When not --seq, each job runs in a RiftThread
+    One Job is created per pair. When not --seq, each job runs in a thread
     named after the job ``{action}-{arch}-{variant}`` (e.g. build-x86_64-main).
     """
-    results = TestResults()
-
     # Compute list of (arch, variant) jobs to run.
     jobs = []
     for arch in archs:
@@ -810,27 +808,12 @@ def _run_pkg_matrix(args, pkg, archs, stagings, worker, action):
                 )
             )
 
-    if not jobs:
-        return results
-
-    # Run jobs sequentially if --seq option is used
-    if getattr(args, "seq", False):
-        for job in jobs:
-            results.extend(job.run())
-        return results
-
-    # Run jobs in parallel threads otherwise
-    threads = [RiftThread(job) for job in jobs]
-    for thread in threads:
-        message(f"Starting {action} thread {thread.name}")
-        thread.start()
-    for thread in threads:
-        thread.join()
-        results.extend(thread.results)
-        if not getattr(args, "quiet", False) or not thread.results.global_result:
-            banner(f"{action.capitalize()} thread {thread.name} output:")
-            print(thread.output.getvalue(), end="")
-    return results
+    return run_jobs(
+        jobs,
+        action,
+        seq=getattr(args, "seq", False),
+        quiet=getattr(args, "quiet", False),
+    )
 
 
 def vm_build(config, vm, args):

@@ -9,9 +9,54 @@ from unittest.mock import patch
 from rift import RiftError
 from rift.config import _DEFAULT_VARIANT
 from rift.test_results import TestCase, TestResults
-from rift.threads import Job, RiftThread, run_jobs
+from rift.threads import Job, RiftThread, SlotPool, run_jobs
 
 from .test_utils import RiftTestCase
+
+
+class SlotPoolTest(RiftTestCase):
+    """Tests class for SlotPool"""
+
+    def test_invalid_size(self):
+        """Test SlotPool refuses a size lower than 1"""
+        with self.assertRaisesRegex(RiftError, "^Slot pool size must be at least 1"):
+            SlotPool(0)
+
+    def test_lowest_free_slot(self):
+        """Test SlotPool always gives the lowest free slot"""
+        pool = SlotPool(3)
+        with pool.slot() as first:
+            self.assertEqual(first, 0)
+            with pool.slot() as second:
+                self.assertEqual(second, 1)
+            # Slot 1 has been released, it must be given again.
+            with pool.slot() as third:
+                self.assertEqual(third, 1)
+
+    def test_released_on_exception(self):
+        """Test SlotPool releases the slot when an exception is raised"""
+        pool = SlotPool(1)
+        with self.assertRaises(ValueError):
+            with pool.slot():
+                raise ValueError
+        with pool.slot() as slot:
+            self.assertEqual(slot, 0)
+
+    def test_blocks_when_exhausted(self):
+        """Test SlotPool blocks until a slot is released"""
+        pool = SlotPool(1)
+        acquired = threading.Event()
+
+        def waiter():
+            with pool.slot():
+                acquired.set()
+
+        thread = threading.Thread(target=waiter)
+        with pool.slot():
+            thread.start()
+            self.assertFalse(acquired.wait(0.1))
+        self.assertTrue(acquired.wait(10))
+        thread.join()
 
 
 class JobTest(RiftTestCase):

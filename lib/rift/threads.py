@@ -33,12 +33,14 @@
 """Jobs and threads classes and utilities to run jobs in parallel."""
 
 import contextlib
+import heapq
 import io
 import sys
 import threading
 import time
 import traceback
 
+from rift import RiftError
 from rift.test_results import TestResults
 from rift.utils import banner, message
 
@@ -118,6 +120,36 @@ def redirect_output_threadsafe(output):
         # Remove thread local attributes to fall back to default stdout/stderr
         del sys.stdout.local.stream
         del sys.stderr.local.stream
+
+
+class SlotPool:
+    """
+    Bounded pool of integer slots, used to cap concurrent tests.
+
+    Slots are integers in range [0, size). The lowest free one is always handed
+    out so that resources derived from a slot (eg. VM identity, ports and
+    sockets) stay in a small, predictable set.
+    """
+
+    def __init__(self, size):
+        if size < 1:
+            raise RiftError(f"Slot pool size must be at least 1, got {size}")
+        self._free = list(range(size))
+        self._available = threading.Condition()
+
+    @contextlib.contextmanager
+    def slot(self):
+        """Block until a slot is free, yield it and release it on exit."""
+        with self._available:
+            while not self._free:
+                self._available.wait()
+            slot = heapq.heappop(self._free)
+        try:
+            yield slot
+        finally:
+            with self._available:
+                heapq.heappush(self._free, slot)
+                self._available.notify()
 
 
 class Job:

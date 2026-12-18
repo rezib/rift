@@ -13,7 +13,7 @@ import textwrap
 import threading
 import xml.etree.ElementTree as ET
 from io import StringIO
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from rift import DeclError, RiftError
 from rift.config import _DEFAULT_VARIANT
@@ -672,8 +672,22 @@ class ControllerProjectActionValiddiffTest(RiftProjectTestCase):
         )
         mock_act_arch_pkg_rpm.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_rpm.clean.assert_has_calls(
@@ -1309,10 +1323,16 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # Check actionable RPM and OCI package test() method is called for all
         # supported arch (ie. twice).
         mock_act_arch_pkg_rpm.test.assert_has_calls(
-            [call(noauto=False, noquit=False), call(noauto=False, noquit=False)]
+            [
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+            ]
         )
         mock_act_arch_pkg_oci.test.assert_has_calls(
-            [call(noauto=False, noquit=False), call(noauto=False, noquit=False)]
+            [
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+            ]
         )
 
     @patch("rift.package._project.PackageOCI", autospec=PackageOCI)
@@ -1375,7 +1395,10 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # supported arch (ie. twice), as opposed to actionable OCI package
         # test() method.
         mock_act_arch_pkg_rpm.test.assert_has_calls(
-            [call(noauto=False, noquit=False), call(noauto=False, noquit=False)]
+            [
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+            ]
         )
         mock_act_arch_pkg_oci.test.assert_not_called()
 
@@ -1474,10 +1497,16 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # Check actionable RPM and OCI package test() method is called for all
         # supported arch (ie. twice).
         mock_act_arch_pkg_rpm.test.assert_has_calls(
-            [call(noauto=False, noquit=False), call(noauto=False, noquit=False)]
+            [
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+            ]
         )
         mock_act_arch_pkg_oci.test.assert_has_calls(
-            [call(noauto=False, noquit=False), call(noauto=False, noquit=False)]
+            [
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+                call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY),
+            ]
         )
 
     @patch("rift.package._project.PackageOCI", autospec=PackageOCI)
@@ -1538,8 +1567,12 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
 
         # Check actionable RPM and OCI package test() has been called only once
         # (for x86_64).
-        mock_act_arch_pkg_rpm.test.assert_has_calls([call(noauto=False, noquit=False)])
-        mock_act_arch_pkg_oci.test.assert_has_calls([call(noauto=False, noquit=False)])
+        mock_act_arch_pkg_rpm.test.assert_has_calls(
+            [call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY)]
+        )
+        mock_act_arch_pkg_oci.test.assert_has_calls(
+            [call(noauto=False, noquit=False, seq=False, quiet=False, slots=ANY)]
+        )
 
     def _setup_action_test_variants(self, test_side_effect):
         """Return package mock with 2 variants on 2 architectures and its actionable."""
@@ -1575,12 +1608,15 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # Check tests have been run once per job of the matrix: 2 architectures
         # (x86_64, aarch64) x 2 variants (variant1, variant2).
         self.assertEqual(mock_act.test.call_count, 4)
+        # All jobs share the same pool to enforce a global limit.
+        pools = {call_.kwargs["slots"] for call_ in mock_act.test.call_args_list}
+        self.assertEqual(len(pools), 1)
         # Package is loaded once for the whole matrix
         mock_pkg.load.assert_called_once_with()
 
     @patch("rift.threads.RiftThread")
     def test_action_test_seq(self, mock_rift_thread):
-        """test --seq does not start any thread."""
+        """test --seq does not start any thread and forwards options."""
         mock_pkg, mock_act = self._setup_action_test_variants(
             lambda **kwargs: TestResults()
         )
@@ -1593,7 +1629,9 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # Check tests have been run once per job of the matrix: 2 architectures
         # (x86_64, aarch64) x 2 variants (variant1, variant2).
         self.assertEqual(mock_act.test.call_count, 4)
-        mock_act.test.assert_called_with(noauto=False, noquit=False)
+        mock_act.test.assert_called_with(
+            noauto=False, noquit=False, seq=True, quiet=True, slots=ANY
+        )
 
     def test_action_test_worker_crash(self):
         """test fails when a worker thread crashes."""
@@ -1613,6 +1651,14 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         # the 4 jobs of the matrix: 2 architectures (x86_64, aarch64) x 2 variants
         # (variant1, variant2).
         self.assertEqual(content.count("<failure"), 4)
+
+    def test_action_test_invalid_jobs(self):
+        """test refuses a limit of concurrent tests lower than 1."""
+        self.config.set("test_jobs", 0)
+        self.update_project_conf()
+        self.make_pkg(build_requires=[], formats=["rpm"])
+        with self.assertRaisesRegex(RiftError, "^Slot pool size must be at least 1"):
+            main(["test", "pkg"])
 
     @patch("sys.stdout", new_callable=StringIO)
     @patch("rift.controller.StagingRepository")
@@ -1698,14 +1744,42 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         )
         mock_act_arch_pkg_rpm.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_oci.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_rpm.clean.assert_has_calls(
@@ -2149,8 +2223,22 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         mock_act_arch_pkg_oci.publish.assert_not_called()
         mock_act_arch_pkg_rpm.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_oci.test.assert_not_called()
@@ -2444,14 +2532,42 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         )
         mock_act_arch_pkg_rpm.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_oci.test.assert_has_calls(
             [
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
-                call(noauto=False, staging=mock_staging_repo, noquit=False),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                ),
             ]
         )
         mock_act_arch_pkg_rpm.clean.assert_has_calls(
@@ -2542,10 +2658,28 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
             [call(staging=mock_staging_repo)]
         )
         mock_act_arch_pkg_rpm.test.assert_has_calls(
-            [call(noauto=False, staging=mock_staging_repo, noquit=False)]
+            [
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                )
+            ]
         )
         mock_act_arch_pkg_oci.test.assert_has_calls(
-            [call(noauto=False, staging=mock_staging_repo, noquit=False)]
+            [
+                call(
+                    noauto=False,
+                    staging=mock_staging_repo,
+                    noquit=False,
+                    seq=False,
+                    quiet=False,
+                    slots=ANY,
+                )
+            ]
         )
         mock_act_arch_pkg_rpm.clean.assert_has_calls([call(noquit=False)])
         mock_act_arch_pkg_oci.clean.assert_has_calls([call(noquit=False)])

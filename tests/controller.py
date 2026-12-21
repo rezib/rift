@@ -3202,6 +3202,32 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
         self.assertNotIn('"oci:pkg" [ label', mock_stdout.getvalue())
 
     @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph_module(self, mock_stdout, mock_mock):
+        """Test graph with module filter loads each spec file only once"""
+        self.make_pkg(name="libone", metadata={"module": "Great module"})
+        self.make_pkg(name="my-software", metadata={"module": "Other module"})
+        # mock Mock.read_spec to return spec file content directly read on host
+        mock_mock.return_value.read_spec.side_effect = read_file
+        self.assertEqual(main(["graph", "--module", "Great module"]), 0)
+        self.assertIn('"rpm:libone" [ label', mock_stdout.getvalue())
+        self.assertNotIn('"rpm:my-software" [ label', mock_stdout.getvalue())
+        self.assertEqual(mock_mock.return_value.read_spec.call_count, 2)
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph_module_unable_load(self, mock_stdout, mock_mock):
+        """Test graph with module filter skips packages unable to load"""
+        for name in ["success", "failed"]:
+            self.make_pkg(name=name, metadata={"module": "Great module"})
+        os.unlink(os.path.join(self.pkgdirs["failed"], "info.yaml"))
+        # mock Mock.read_spec to return spec file content directly read on host
+        mock_mock.return_value.read_spec = read_file
+        self.assertEqual(main(["graph", "--module", "Great module"]), 0)
+        self.assertIn('"rpm:success" [ label', mock_stdout.getvalue())
+        self.assertNotIn("failed", mock_stdout.getvalue())
+
+    @patch("rift.package.rpm.Mock")
     def test_get_packages_in_graph(self, mock_mock):
         """Test get_packages_in_graph()."""
         self.make_pkg(
@@ -3220,8 +3246,6 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
         args.module = "Great module"
         args.formats = None
         args.packages = []
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
         self.assertCountEqual(
             get_packages_in_graph(args, self.config, self.staff, self.modules),
             ["libone", "libtwo"],
@@ -3251,6 +3275,8 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
         args.packages = []
         with self.assertRaisesRegex(RiftError, r"^Invalid module name fail$"):
             get_packages_in_graph(args, self.config, self.staff, self.modules)
+        # Only packages metadata are needed, spec files must not be loaded.
+        mock_mock.assert_not_called()
 
 
 class ControllerProjectActionGitlabTest(RiftProjectTestCase):

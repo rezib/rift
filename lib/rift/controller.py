@@ -1463,7 +1463,15 @@ def get_packages_in_graph(args, config, staff, modules):
             raise RiftError(f"Invalid module name {args.module}")
         packages = []
         for pkg in ProjectPackages.list(config, staff, modules, args.packages):
-            pkg.load()
+            # Only load package metadata to get its module. Avoid loading the package
+            # entirely as it is already done to build the graph and parsing RPM spec
+            # files is slow.
+            try:
+                pkg.load_info()
+            except (RiftError, FileNotFoundError) as err:
+                # Warning is already emitted when building the graph.
+                logging.debug("Skipping package '%s' unable to load: %s", pkg.name, err)
+                continue
             # Checks package respects module filter and avoid duplicate names
             # that could be caused by packages in multiple formats.
             if pkg.module == args.module and pkg.name not in packages:

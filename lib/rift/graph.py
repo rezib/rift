@@ -41,7 +41,7 @@ import time
 from collections import namedtuple
 
 from rift import RiftError
-from rift.package import ProjectPackages
+from rift.package import ProjectPackages, parse_buildfiles
 
 BuildRequirement = namedtuple("BuildRequirement", ["package", "reasons"])
 
@@ -374,14 +374,20 @@ class PackagesDependencyGraph:
                 _node.rdeps.append(node)
         self.nodes.append(node)
 
-    def build(self, packages):
+    def build(self, config, packages):
         """Build graph with the provided packages."""
         tic = time.perf_counter()
+        parsed = parse_buildfiles(config, packages)
         for package in packages:
             # Load info.yaml to check for potential explicit dependencies. Skip
             # package with warning if unable to load.
             try:
-                package.load()
+                preparsed = parsed.get(package.buildfile)
+                # The build file has already been found wrong by parse_buildfiles().
+                # Report its error like any other loading error and skip the package.
+                if isinstance(preparsed, RiftError):
+                    raise preparsed
+                package.load(preparsed=preparsed)
             except (RiftError, FileNotFoundError) as err:
                 logging.warning(
                     "Skipping package '%s' unable to load: %s", package.name, err
@@ -397,10 +403,11 @@ class PackagesDependencyGraph:
         """Build graph with all project's packages, optionally filtered by format."""
         graph = cls()
         graph.build(
+            config,
             [
                 package
                 for package in ProjectPackages.list(config, staff, modules)
                 if not formats or package.format in formats
-            ]
+            ],
         )
         return graph

@@ -285,13 +285,15 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
     def test_action_query_on_pkg(self, mock_mock):
         """Test query on one package"""
         self.make_pkg()
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(main(["query", "pkg"]), 0)
 
-    def test_action_query_formats(self):
+    @patch("rift.package.rpm.Mock")
+    def test_action_query_formats(self, mock_mock):
         """Test query with format filter"""
         self.make_pkg()
+        mock_mock.return_value.read_specs = read_files
         with self.assertLogs(level="INFO") as log:
             self.assertEqual(main(["query", "--formats", "rpm"]), 0)
 
@@ -308,16 +310,43 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
         self.make_pkg()
         ## A package with no name should be wrong but the command should not fail
         self.make_pkg(name="pkg2", metadata={})
-        mock_mock.return_value.read_spec = read_file
+        mock_mock.return_value.read_specs.side_effect = read_files
         self.assertEqual(main(["query"]), 0)
+        # All spec files must be read with only one mock execution.
+        mock_mock.return_value.read_specs.assert_called_once()
+        mock_mock.return_value.read_spec.assert_not_called()
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_query_wrong_spec(self, mock_stdout, mock_mock):
+        """Test query reports error of wrong spec and displays other packages"""
+        self.make_pkg(name="success", formats=["rpm"])
+        self.make_pkg(name="failed", formats=["rpm"])
+        mock_mock.return_value.read_specs.side_effect = lambda paths: {
+            **read_files(paths),
+            self.buildfiles["failed:rpm"]: RiftError("wrong spec"),
+        }
+        with self.assertLogs(level="ERROR") as log:
+            self.assertEqual(main(["query"]), 0)
+        self.assertEqual(log.output, ["ERROR:root:failed: wrong spec"])
+        self.assertIn("success", mock_stdout.getvalue())
+        self.assertNotIn("failed", mock_stdout.getvalue())
+        mock_mock.return_value.read_spec.assert_not_called()
+
+    @patch("rift.package.rpm.Mock")
+    def test_action_query_formats_without_rpm(self, mock_mock):
+        """Test query does not use mock when RPM packages are not selected"""
+        self.make_pkg()
+        self.assertEqual(main(["query", "--formats", "oci"]), 0)
+        mock_mock.assert_not_called()
 
     @patch("rift.package.rpm.Mock")
     @patch("sys.stdout", new_callable=StringIO)
     def test_action_query_output_default(self, mock_stdout, mock_mock):
         self.make_pkg(name="pkg1")
         self.make_pkg(name="pkg2", version="2.1", release="3")
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(main(["query"]), 0)
         self.assertIn(
             "NAME MODULE       MAINTAINERS FORMAT VERSION RELEASE MODULEMANAGER",
@@ -339,8 +368,8 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
     def test_action_query_output_format(self, mock_stdout, mock_mock):
         self.make_pkg(name="pkg1")
         self.make_pkg(name="pkg2", version="2.1", release="3")
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(
             main(
                 [

@@ -52,7 +52,7 @@ from rift.container import ContainerArchive, ContainerFile
 from rift.gerrit import Review
 from rift.graph import PackagesDependencyGraph
 from rift.mock import Mock
-from rift.package import RIFT_SUPPORTED_FORMATS, ProjectPackages
+from rift.package import RIFT_SUPPORTED_FORMATS, ProjectPackages, parse_buildfiles
 from rift.patches import get_packages_from_patch
 from rift.repository import ProjectArchRepositories, StagingRepository
 from rift.repository.rpm import (
@@ -1576,6 +1576,10 @@ def action_query(args, config):
             f"(supported keys are: {', '.join(supported_keys)})"
         )
 
+    parsed = parse_buildfiles(
+        config,
+        [pkg for pkg in pkglist if not args.formats or pkg.format in args.formats],
+    )
     for pkg in pkglist:
         # Skip package if format is not selected by user
         if args.formats and pkg.format not in args.formats:
@@ -1588,7 +1592,12 @@ def action_query(args, config):
 
         logging.debug("Loading package %s", pkg.name)
         try:
-            pkg.load()
+            preparsed = parsed.get(pkg.buildfile)
+            # The build file has already been found wrong by parse_buildfiles(). Report
+            # its error like any other loading error and skip the package.
+            if isinstance(preparsed, RiftError):
+                raise preparsed
+            pkg.load(preparsed=preparsed)
         except RiftError as exp:
             logging.error("%s: %s", pkg.name, str(exp))
             continue

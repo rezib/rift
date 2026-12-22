@@ -9,7 +9,7 @@ from unittest.mock import ANY, Mock, patch
 from rift import RiftError
 from rift.config import _DEFAULT_VARIANT
 from rift.gerrit import Review
-from rift.package.rpm import ActionableArchPackageRPM, PackageRPM
+from rift.package.rpm import ActionableArchPackageRPM, PackageRPM, parse_specs
 from rift.repository import StagingRepository
 from rift.run import RunResult
 from rift.test_results import TestResults
@@ -22,6 +22,7 @@ from ..test_utils import (
     make_temp_file,
     nullcontext,
     read_file,
+    read_files,
 )
 
 
@@ -79,6 +80,24 @@ class PackageRPMTest(RiftProjectTestCase):
         self.assertEqual(pkg.rpmnames, ["pkg", "pkg-devel"])
         self.assertEqual(pkg.ignore_rpms, ["pkg-debuginfos"])
         self.assertCountEqual(pkg.variants, ["variant1", "variant2"])
+
+    @patch("rift.package.rpm.Mock")
+    def test_load_preparsed(self, mock_mock):
+        """Test PackageRPM.load() with preparsed spec file"""
+        self.make_pkg()
+        pkg = PackageRPM("pkg", self.config, self.staff, self.modules)
+        mock = mock_mock.return_value
+        mock.read_spec.side_effect = read_file
+        # Load the package with the content of its spec file. Check this content is used
+        # to load the spec and mock is not executed to interpret the file.
+        pkg.load(preparsed=read_file(pkg.buildfile))
+        self.assertEqual(pkg.spec.basename, "pkg")
+        mock.init.assert_not_called()
+        mock.read_spec.assert_not_called()
+        # Load the package again without content. Check the content provided before is
+        # not reused: the spec file is interpreted in mock.
+        pkg.load()
+        mock.read_spec.assert_called_once_with(pkg.buildfile)
 
     def test_check(self):
         """Test PackageRPM.check() does not fail with error"""
@@ -742,3 +761,30 @@ class ActionableArchPackageRPMTest(RiftProjectTestCase):
         self.pkg.clean()
         # Check clean() has called expected Mock method.
         mock_mock_clean.assert_called_once()
+
+
+class ParseSpecsTest(RiftProjectTestCase):
+    """
+    Tests class for parse_specs()
+    """
+
+    @patch("rift.package.rpm.Mock")
+    def test_parse(self, mock_mock):
+        """Test parse_specs() reads all specs with one mock execution"""
+        for name in ["pkg1", "pkg2"]:
+            self.make_pkg(name=name)
+        specs = list(self.buildfiles.values())
+        mock = mock_mock.return_value
+        mock.read_specs.side_effect = read_files
+        self.assertEqual(parse_specs(self.config, specs), read_files(specs))
+        mock.init.assert_called_once()
+        mock.read_specs.assert_called_once_with(specs)
+        mock.clean.assert_called_once()
+
+    @patch("rift.package.rpm.Mock")
+    def test_mock_failure(self, mock_mock):
+        """Test parse_specs() raises error and cleans mock on failure"""
+        mock_mock.return_value.init.side_effect = RiftError("mock failure")
+        with self.assertRaisesRegex(RiftError, "^mock failure$"):
+            parse_specs(self.config, ["pkg.spec"])
+        mock_mock.return_value.clean.assert_called_once()

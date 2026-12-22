@@ -107,6 +107,23 @@ class SpecTest(RiftTestCase):
         Spec(self.spec, self.mock, None, variant="variant1")
         self.mock.read_spec.assert_called_once_with(self.spec, "variant1")
 
+    def test_init_preparsed(self):
+        """Mock is not used when preparsed content is provided, except to reload."""
+        # Provide a content with another version than the spec file, to know which
+        # one of them is used.
+        content = read_file(self.spec).replace(self.version, "9.9")
+        spec = Spec(self.spec, self.mock, None, preparsed=content)
+        # Check the provided content is used and mock is not executed to interpret the
+        # spec file.
+        self.assertEqual(spec.version, "9.9")
+        self.mock.init.assert_not_called()
+        self.mock.read_spec.assert_not_called()
+        # Load the spec file again without content. Check the provided content has not
+        # been saved: the spec file is interpreted in mock and its own version is found.
+        spec.load()
+        self.assertEqual(spec.version, self.version)
+        self.mock.read_spec.assert_called_once_with(self.spec)
+
     def test_init_fails(self):
         """Test Spec instanciation with error"""
         path = "/nowhere.spec"

@@ -191,7 +191,9 @@ class RPM:
 class Spec:
     """Access information from a Specfile and build SRPMS."""
 
-    def __init__(self, filepath, mock, repos, config=None, variant=None):
+    def __init__(
+        self, filepath, mock, repos, config=None, variant=None, preparsed=None
+    ):
         self.filepath = filepath
         self.mock = mock
         self.repos = repos
@@ -215,7 +217,7 @@ class Spec:
         self._config = config or {}
         self.variant = variant
         if self.filepath is not None:
-            self.load()
+            self.load(preparsed)
 
     def _set_macros(self):
         """Set macros specified in configuration file"""
@@ -243,20 +245,29 @@ class Spec:
                         index=index, name=name, value=value, keyword=keyword
                     )
 
-    def load(self):
-        """Extract interesting information from spec file."""
+    def _read_in_mock(self):
+        """Return content of spec file interpreted by rpmspec in mock's chroot."""
+        # Acquire lock to avoid concurrent access on the same mock build root.
+        with self.mock.lock():
+            self.mock.init(self.repos)
+            if self.variant is not None and self.variant != _DEFAULT_VARIANT:
+                content = self.mock.read_spec(self.filepath, self.variant)
+            else:
+                content = self.mock.read_spec(self.filepath)
+            self.mock.clean()
+        return content
+
+    def load(self, preparsed=None):
+        """
+        Extract interesting information from spec file.
+
+        The preparsed argument is the content of this file already interpreted by
+        rpmspec, if any. Without it, the file is interpreted in mock's chroot.
+        """
         if not os.path.exists(self.filepath):
             raise RiftError(f"{self.filepath} does not exist")
         try:
-            # Run rpmspec in mock's chroot. Acquire lock to avoid concurrent
-            # access on the same mock build root.
-            with self.mock.lock():
-                self.mock.init(self.repos)
-                if self.variant is not None and self.variant != _DEFAULT_VARIANT:
-                    content = self.mock.read_spec(self.filepath, self.variant)
-                else:
-                    content = self.mock.read_spec(self.filepath)
-                self.mock.clean()
+            content = preparsed or self._read_in_mock()
             with tempfile.NamedTemporaryFile(mode="w+") as fp:
                 fp.write(content)
                 fp.seek(0)

@@ -18,7 +18,7 @@ from rift.rpm import RPM
 from rift.run import RunResult
 from rift.temp_dir import TempDir
 
-from .test_utils import RiftProjectTestCase
+from .test_utils import RiftProjectTestCase, read_file
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -287,6 +287,98 @@ class MockTest(RiftProjectTestCase):
         with self.assertRaisesRegex(RiftError, "standard error"):
             mock.read_spec("/dev/package.spec")
         mock.clean()
+
+    @patch("rift.mock.tempfile.TemporaryDirectory")
+    @patch("rift.mock.run_command")
+    def test_read_specs(self, mock_run_command, mock_tempdir):
+        """Test Mock read_specs() runs mock once and returns content of all specs"""
+        self.make_pkg(name="one", formats=["rpm"])
+        self.make_pkg(name="two", formats=["rpm"])
+        one, two = self.buildfiles["one:rpm"], self.buildfiles["two:rpm"]
+        tmpdir = os.path.join(os.path.realpath(self.projdir), "specs")
+        os.mkdir(tmpdir)
+        mock_tempdir.return_value.__enter__.return_value = tmpdir
+        mock = Mock(config=self.config, arch="x86_64", proj_vers=1.0)
+        # Init tmp directory
+        mock._tmpdir = TempDir("test_mock")
+        mock._tmpdir.create()
+        # Emulate output of the script executed in chroot. On both stdout and stderr, a
+        # line with the path of the copy precedes the output of rpmspec for each spec
+        # file: interpreted contents on stdout, with a warning for the first on stderr.
+        mock_run_command.return_value = RunResult(
+            0,
+            f"== {tmpdir}/0.spec\ncontent one\n== {tmpdir}/1.spec\ncontent two\n",
+            f"== {tmpdir}/0.spec\nwarning: foo\n== {tmpdir}/1.spec\n",
+        )
+        results = mock.read_specs([one, two])
+        # Spec files must be copied in the directory mounted in chroot
+        self.assertEqual(read_file(f"{tmpdir}/0.spec"), read_file(one))
+        self.assertEqual(read_file(f"{tmpdir}/1.spec"), read_file(two))
+        # Check mock is executed only once for all spec files, with the directory of the
+        # copies mounted in chroot and a script that runs rpmspec on each of them.
+        mock_run_command.assert_called_once_with(
+            [
+                "mock",
+                "--config-opts",
+                "print_main_output=yes",
+                f"--configdir={mock._tmpdir.path}",
+                f"--plugin-option=bind_mount:dirs=[('{tmpdir}', '{tmpdir}')]",
+                "shell",
+                "--",
+                f"for spec in {tmpdir}/*.spec; do "
+                'echo "== $spec"; echo "== $spec" >&2; rpmspec --parse "$spec"; '
+                "done; true",
+            ],
+            live_output=True,
+            capture_output=True,
+            merge_out_err=False,
+            cwd="/",
+        )
+        # Check the content printed on stdout for each copy is returned with the path of
+        # the original spec file. The warning on stderr for the first one must not be
+        # reported as an error, as rpmspec has successfully interpreted this file.
+        self.assertEqual(results, {one: "content one", two: "content two"})
+
+    @patch("rift.mock.tempfile.TemporaryDirectory")
+    @patch("rift.mock.run_command")
+    def test_read_specs_wrong_spec(self, mock_run_command, mock_tempdir):
+        """Test Mock read_specs() returns rpmspec error with path of wrong spec"""
+        tmpdir = os.path.join(os.path.realpath(self.projdir), "specs")
+        os.mkdir(tmpdir)
+        mock_tempdir.return_value.__enter__.return_value = tmpdir
+        mock = Mock(config=self.config, arch="x86_64", proj_vers=1.0)
+        # Init tmp directory
+        mock._tmpdir = TempDir("test_mock")
+        mock._tmpdir.create()
+        # First spec is wrong, there is no output at all for the second
+        mock_run_command.return_value = RunResult(
+            0,
+            f"== {tmpdir}/0.spec\n== {tmpdir}/1.spec\n",
+            f"== {tmpdir}/0.spec\nerror: {tmpdir}/0.spec: foo\n== {tmpdir}/1.spec\n",
+        )
+        results = mock.read_specs(["/dev/wrong.spec", "/dev/silent.spec"])
+        # Check only the first spec file has a result. The second has no output at all:
+        # it must be absent, so the caller can interpret it with read_spec().
+        self.assertEqual(list(results), ["/dev/wrong.spec"])
+        # Check this result is the error printed by rpmspec on stderr, with the path of
+        # the original spec file instead of the path of its copy.
+        self.assertIsInstance(results["/dev/wrong.spec"], RiftError)
+        self.assertEqual(
+            str(results["/dev/wrong.spec"]), "error: /dev/wrong.spec: foo\n"
+        )
+
+    @patch("rift.mock.run_command")
+    def test_read_specs_exec_error(self, mock_run_command):
+        """Test Mock read_specs() raises error on mock failure"""
+        mock = Mock(config=self.config, arch="x86_64", proj_vers=1.0)
+        # Init tmp directory
+        mock._tmpdir = TempDir("test_mock")
+        mock._tmpdir.create()
+        mock_run_command.return_value = RunResult(
+            1, "standard output", "standard error"
+        )
+        with self.assertRaisesRegex(RiftError, "standard error"):
+            mock.read_specs(["/dev/package.spec"])
 
     def test_rpmlint_env_returns_none_without_configdir(self):
         """Test rpmlint_env() returns None without configdir."""

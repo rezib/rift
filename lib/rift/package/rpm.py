@@ -44,10 +44,30 @@ from rift.annex import Annex
 from rift.config import _DEFAULT_VARIANT
 from rift.mock import Mock
 from rift.package._base import ActionableArchPackage, Package, Test
+from rift.repository import ProjectArchRepositories
 from rift.rpm import Spec
 from rift.test_results import TestCase, TestResults
 from rift.utils import banner, message
 from rift.vm import VM
+
+
+def parse_specs(config, filepaths):
+    """
+    Parse many RPM spec files with only one execution of Mock. Return a dict with the
+    result of each file, as described in Mock.read_specs().
+    """
+    arch = config.chroot_arch()
+    repos = ProjectArchRepositories(config, arch).for_format("rpm")
+    mock = Mock(config, arch, config.get("version"))
+    # Acquire lock to avoid concurrent access on the same mock build root.
+    with mock.lock():
+        try:
+            mock.init(repos.all)
+            results = mock.read_specs(filepaths)
+        finally:
+            mock.clean()
+    logging.debug("Parsed %d of %d spec files", len(results), len(filepaths))
+    return results
 
 
 class PackageRPM(Package):
@@ -89,14 +109,18 @@ class PackageRPM(Package):
         else:
             self.variants = data.get("variants", [_DEFAULT_VARIANT])
 
-    def load(self, infopath=None):
+    def load(self, infopath=None, preparsed=None):
         """Load package metadata, check its content and load RPM spec file with
         its main attributes."""
         # load infos.yaml with parent class
         super().load(infopath)
         arch_pkg = self.for_arch(self._config.chroot_arch(), self.variants[0])
         self.spec = Spec(
-            self.buildfile, arch_pkg.mock, arch_pkg.repos.all, config=self._config
+            self.buildfile,
+            arch_pkg.mock,
+            arch_pkg.repos.all,
+            config=self._config,
+            preparsed=preparsed,
         )
         self.version = self.spec.version
         self.release = self.spec.release

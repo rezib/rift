@@ -3,9 +3,11 @@
 #
 
 import os
+from unittest.mock import Mock, patch
 
 from rift.config import Config
-from rift.package import ProjectPackages
+from rift.package import ProjectPackages, parse_buildfiles
+from rift.package._project import BUILDFILES_PARSERS
 from rift.package._virtual import PackageVirtual
 from rift.package.oci import PackageOCI
 from rift.package.rpm import PackageRPM
@@ -109,3 +111,20 @@ class ProjectPackagesTest(RiftProjectTestCase):
         )
         for package in packages:
             self.assertEqual(package.name, "pkg")
+
+    def test_parse_buildfiles(self):
+        """Test parse_buildfiles() parses all RPM spec files at once"""
+        foo = PackageRPM("foo", self.config, self.staff, self.modules)
+        bar = PackageRPM("bar", self.config, self.staff, self.modules)
+        baz = PackageOCI("baz", self.config, self.staff, self.modules)
+        results = {foo.buildfile: "foo", bar.buildfile: "bar"}
+        parser = Mock(return_value=results)
+        # Replace the RPM parser by a fake one, as the real parser runs mock.
+        with patch.dict(BUILDFILES_PARSERS, {"rpm": parser}):
+            parsed = parse_buildfiles(self.config, [foo, baz, bar])
+        # Check RPM parser is called once with all spec files, without the build file of
+        # the OCI package
+        parser.assert_called_once_with(self.config, [foo.buildfile, bar.buildfile])
+        # Check results of the parser are returned. OCI package has no result, as there
+        # is no parser for its format.
+        self.assertEqual(parsed, results)

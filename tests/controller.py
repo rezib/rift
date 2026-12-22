@@ -45,6 +45,7 @@ from .test_utils import (
     make_temp_filename,
     make_temp_tar,
     read_file,
+    read_files,
     remove_gpg_home,
 )
 from .vm import GLOBAL_CACHE, PROXY, VALID_IMAGE_URL
@@ -284,13 +285,15 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
     def test_action_query_on_pkg(self, mock_mock):
         """Test query on one package"""
         self.make_pkg()
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(main(["query", "pkg"]), 0)
 
-    def test_action_query_formats(self):
+    @patch("rift.package.rpm.Mock")
+    def test_action_query_formats(self, mock_mock):
         """Test query with format filter"""
         self.make_pkg()
+        mock_mock.return_value.read_specs = read_files
         with self.assertLogs(level="INFO") as log:
             self.assertEqual(main(["query", "--formats", "rpm"]), 0)
 
@@ -307,16 +310,43 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
         self.make_pkg()
         ## A package with no name should be wrong but the command should not fail
         self.make_pkg(name="pkg2", metadata={})
-        mock_mock.return_value.read_spec = read_file
+        mock_mock.return_value.read_specs.side_effect = read_files
         self.assertEqual(main(["query"]), 0)
+        # All spec files must be read with only one mock execution.
+        mock_mock.return_value.read_specs.assert_called_once()
+        mock_mock.return_value.read_spec.assert_not_called()
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_query_wrong_spec(self, mock_stdout, mock_mock):
+        """Test query reports error of wrong spec and displays other packages"""
+        self.make_pkg(name="success", formats=["rpm"])
+        self.make_pkg(name="failed", formats=["rpm"])
+        mock_mock.return_value.read_specs.side_effect = lambda paths: {
+            **read_files(paths),
+            self.buildfiles["failed:rpm"]: RiftError("wrong spec"),
+        }
+        with self.assertLogs(level="ERROR") as log:
+            self.assertEqual(main(["query"]), 0)
+        self.assertEqual(log.output, ["ERROR:root:failed: wrong spec"])
+        self.assertIn("success", mock_stdout.getvalue())
+        self.assertNotIn("failed", mock_stdout.getvalue())
+        mock_mock.return_value.read_spec.assert_not_called()
+
+    @patch("rift.package.rpm.Mock")
+    def test_action_query_formats_without_rpm(self, mock_mock):
+        """Test query does not use mock when RPM packages are not selected"""
+        self.make_pkg()
+        self.assertEqual(main(["query", "--formats", "oci"]), 0)
+        mock_mock.assert_not_called()
 
     @patch("rift.package.rpm.Mock")
     @patch("sys.stdout", new_callable=StringIO)
     def test_action_query_output_default(self, mock_stdout, mock_mock):
         self.make_pkg(name="pkg1")
         self.make_pkg(name="pkg2", version="2.1", release="3")
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(main(["query"]), 0)
         self.assertIn(
             "NAME MODULE       MAINTAINERS FORMAT VERSION RELEASE MODULEMANAGER",
@@ -338,8 +368,8 @@ class ControllerProjectActionQueryTest(RiftProjectTestCase):
     def test_action_query_output_format(self, mock_stdout, mock_mock):
         self.make_pkg(name="pkg1")
         self.make_pkg(name="pkg2", version="2.1", release="3")
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         self.assertEqual(
             main(
                 [
@@ -1945,8 +1975,8 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         args = Mock()
         args.skip_deps = False
         args.packages = ["libone"]
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         pkgs = get_packages_to_build(self.config, self.staff, self.modules, args)
         # Package my-software must be present after libone in the ordered list
         # of build requirements, for all supported formats.
@@ -1997,8 +2027,8 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         args = Mock()
         args.skip_deps = False
         args.packages = ["libone"]
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         pkgs = get_packages_to_build(self.config, self.staff, self.modules, args)
         # RPM package my-software must be present after RPM libone in the
         # ordered list of build requirements.
@@ -2040,8 +2070,8 @@ class ControllerProjectActionBuildTest(RiftProjectTestCase):
         args = Mock()
         args.skip_deps = False
         args.packages = ["libone"]
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
         with self.assertLogs(level="DEBUG") as cm:
             pkgs = get_packages_to_build(self.config, self.staff, self.modules, args)
         # Package libone must be present after libtwo and my-software must be
@@ -3180,6 +3210,54 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
     """
 
     @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph(self, mock_stdout, mock_mock):
+        """Test graph with all packages formats"""
+        self.make_pkg()
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
+        self.assertEqual(main(["graph"]), 0)
+        self.assertIn('"rpm:pkg" [ label', mock_stdout.getvalue())
+        self.assertIn('"oci:pkg" [ label', mock_stdout.getvalue())
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph_formats(self, mock_stdout, mock_mock):
+        """Test graph with format filter"""
+        self.make_pkg()
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
+        self.assertEqual(main(["graph", "--formats", "rpm"]), 0)
+        self.assertIn('"rpm:pkg" [ label', mock_stdout.getvalue())
+        self.assertNotIn('"oci:pkg" [ label', mock_stdout.getvalue())
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph_module(self, mock_stdout, mock_mock):
+        """Test graph with module filter loads all spec files at once"""
+        self.make_pkg(name="libone", metadata={"module": "Great module"})
+        self.make_pkg(name="my-software", metadata={"module": "Other module"})
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs.side_effect = read_files
+        self.assertEqual(main(["graph", "--module", "Great module"]), 0)
+        self.assertIn('"rpm:libone" [ label', mock_stdout.getvalue())
+        self.assertNotIn('"rpm:my-software" [ label', mock_stdout.getvalue())
+        mock_mock.return_value.read_specs.assert_called_once()
+
+    @patch("rift.package.rpm.Mock")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_action_graph_module_unable_load(self, mock_stdout, mock_mock):
+        """Test graph with module filter skips packages unable to load"""
+        for name in ["success", "failed"]:
+            self.make_pkg(name=name, metadata={"module": "Great module"})
+        os.unlink(os.path.join(self.pkgdirs["failed"], "info.yaml"))
+        # mock Mock.read_specs to return spec file content directly read on host
+        mock_mock.return_value.read_specs = read_files
+        self.assertEqual(main(["graph", "--module", "Great module"]), 0)
+        self.assertIn('"rpm:success" [ label', mock_stdout.getvalue())
+        self.assertNotIn("failed", mock_stdout.getvalue())
+
+    @patch("rift.package.rpm.Mock")
     def test_get_packages_in_graph(self, mock_mock):
         """Test get_packages_in_graph()."""
         self.make_pkg(
@@ -3198,8 +3276,6 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
         args.module = "Great module"
         args.formats = None
         args.packages = []
-        # mock Mock.read_spec to return spec file content directly read on host
-        mock_mock.return_value.read_spec = read_file
         self.assertCountEqual(
             get_packages_in_graph(args, self.config, self.staff, self.modules),
             ["libone", "libtwo"],
@@ -3229,6 +3305,8 @@ class ControllerProjectActionGraphTest(RiftProjectTestCase):
         args.packages = []
         with self.assertRaisesRegex(RiftError, r"^Invalid module name fail$"):
             get_packages_in_graph(args, self.config, self.staff, self.modules)
+        # Only packages metadata are needed, spec files must not be loaded.
+        mock_mock.assert_not_called()
 
 
 class ControllerProjectActionGitlabTest(RiftProjectTestCase):

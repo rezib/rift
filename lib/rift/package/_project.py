@@ -37,7 +37,12 @@ import os
 from rift import RiftError
 from rift.package._virtual import PackageVirtual
 from rift.package.oci import PackageOCI
-from rift.package.rpm import PackageRPM
+from rift.package.rpm import PackageRPM, parse_specs
+
+# Functions to parse many build files at once, for the formats where this is faster
+# than one by one. They receive the config and the paths of the build files, and return
+# a dict with the content of each path, or RiftError when it is wrong.
+BUILDFILES_PARSERS = {"rpm": parse_specs}
 
 
 class ProjectPackages:
@@ -95,3 +100,20 @@ class ProjectPackages:
         the given package name.
         """
         return list(ProjectPackages._get(name, config, staff, modules))
+
+
+def parse_buildfiles(config, packages):
+    """
+    Parse the build files of many packages at once, for the formats that support it.
+
+    Return a dict with the result of each build file. It is either its content, to
+    provide to load() of the package with preparsed argument, or RiftError when the file
+    is wrong. In this case, the caller must report the error and not load the package.
+    Packages without result are fully handled by load().
+    """
+    parsed = {}
+    for _format, parser in BUILDFILES_PARSERS.items():
+        filepaths = [pkg.buildfile for pkg in packages if pkg.format == _format]
+        if filepaths:
+            parsed.update(parser(config, filepaths))
+    return parsed

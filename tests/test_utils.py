@@ -475,6 +475,11 @@ def read_file(filepath):
     return open(filepath).read()
 
 
+def read_files(filepaths):
+    """Read multiple text files and return dict with their content."""
+    return {filepath: read_file(filepath) for filepath in filepaths}
+
+
 #
 # Containerfile
 #

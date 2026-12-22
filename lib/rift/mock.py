@@ -39,8 +39,10 @@ import getpass
 import glob
 import logging
 import os
+import re
 import shlex
 import shutil
+import tempfile
 import threading
 from contextlib import contextmanager
 from textwrap import dedent
@@ -309,6 +311,69 @@ class Mock:
         proc = self._exec(cmd, merge_out_err=False)
 
         return "\n".join(proc.out.splitlines())
+
+    def read_specs(self, filepaths):
+        """
+        Interpret many RPM spec files in chroot by running mock command only once.
+
+        Return a dict with the interpreted content of each file path, or RiftError when
+        rpmspec refuses the file. Files without any result are not in this dict, they
+        have to be interpreted with read_spec().
+        """
+        with tempfile.TemporaryDirectory(prefix="rift-specs-") as tmpdir:
+            tmpdir = os.path.realpath(tmpdir)
+            # Copy all spec files in a temporary directory, named after their index in
+            # filepaths (0.spec, 1.spec, etc). This directory is then mounted in the
+            # chroot. Files that cannot be read as UTF-8 are not copied: rpmspec would
+            # print their content as is, and the output of all files could not be
+            # decoded.
+            #
+            # Mounting the packages directory of the project would avoid the copies, but
+            # the paths of all the spec files to parse would have to be listed in the
+            # command, as only some packages may be selected. Linux limits the size of a
+            # command argument to 128KB, which can be exceeded with many packages. With
+            # the copies, the command is the same whatever the number of files.
+            for index, filepath in enumerate(filepaths):
+                try:
+                    with open(filepath, encoding="utf-8") as fh:
+                        content = fh.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                with open(f"{tmpdir}/{index}.spec", "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            # In the chroot, run rpmspec on each copy, one after the other. The contents
+            # are all printed on stdout and the errors on stderr. To find where the
+            # result of each file starts, a line with the path of the copy is printed
+            # before it on both of them (eg. "== /tmp/rift-specs-xyz/0.spec"). The final
+            # true ignores the failure of rpmspec on wrong spec files.
+            #
+            # rpmspec accepts many files in arguments, but it is not used this way
+            # because rpmspec of el8 keeps the macros defined in a file when it parses
+            # the next ones. This could silently change their content.
+            script = (
+                f"for spec in {shlex.quote(tmpdir)}/*.spec; do "
+                'echo "== $spec"; echo "== $spec" >&2; rpmspec --parse "$spec"; '
+                "done; true"
+            )
+            proc = self._exec(
+                [self._bind_mount_dirs_opt([tmpdir]), "shell", "--", script],
+                merge_out_err=False,
+            )
+
+        def split_by_file(output):
+            # Text before the first file, then index and text of each file.
+            parts = re.split(rf"== {re.escape(tmpdir)}/(\d+)\.spec\n", output)
+            return {int(index): text for index, text in zip(parts[1::2], parts[2::2])}
+
+        contents, errors = split_by_file(proc.out), split_by_file(proc.err)
+        results = {}
+        for index, filepath in enumerate(filepaths):
+            if contents.get(index, "").strip():
+                results[filepath] = "\n".join(contents[index].splitlines())
+            elif errors.get(index, "").strip():
+                error = errors[index].replace(f"{tmpdir}/{index}.spec", filepath)
+                results[filepath] = RiftError(error)
+        return results
 
     def rpmlint(self, spec_filepath, configdir=None):
         """

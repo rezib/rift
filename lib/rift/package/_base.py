@@ -253,8 +253,14 @@ class Package(ABC):
         if os.path.exists(self.sourcesdir):
             self.sources = set(os.listdir(self.sourcesdir))
 
-    def load(self, infopath=None):
-        """Read package metadata 'info.yaml' and check its content."""
+    def load(self, infopath=None, preparsed=None):  # pylint: disable=unused-argument
+        """
+        Read package metadata 'info.yaml' and check its content.
+
+        The preparsed argument is the content returned by parse_buildfiles() for this
+        package, if any. It avoids to parse the build file again, for the formats that
+        support it.
+        """
         self.load_info(infopath)
 
     @abstractmethod

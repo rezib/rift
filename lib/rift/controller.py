@@ -52,7 +52,7 @@ from rift.container import ContainerArchive, ContainerFile
 from rift.gerrit import Review
 from rift.graph import PackagesDependencyGraph
 from rift.mock import Mock
-from rift.package import RIFT_SUPPORTED_FORMATS, ProjectPackages
+from rift.package import RIFT_SUPPORTED_FORMATS, ProjectPackages, parse_buildfiles
 from rift.patches import get_packages_from_patch
 from rift.repository import ProjectArchRepositories, StagingRepository
 from rift.repository.rpm import (
@@ -1446,7 +1446,7 @@ def action_graph(args, config, staff, modules):
     """Action for 'graph' command."""
     # Build dependency graph with all selected packages and generate graphviz
     # representation of this graph.
-    PackagesDependencyGraph.from_project(config, staff, modules, args.format).draw(
+    PackagesDependencyGraph.from_project(config, staff, modules, args.formats).draw(
         args.with_external, get_packages_in_graph(args, config, staff, modules)
     )
     return 0
@@ -1463,7 +1463,15 @@ def get_packages_in_graph(args, config, staff, modules):
             raise RiftError(f"Invalid module name {args.module}")
         packages = []
         for pkg in ProjectPackages.list(config, staff, modules, args.packages):
-            pkg.load()
+            # Only load package metadata to get its module. Avoid loading the package
+            # entirely as it is already done to build the graph and parsing RPM spec
+            # files is slow.
+            try:
+                pkg.load_info()
+            except (RiftError, FileNotFoundError) as err:
+                # Warning is already emitted when building the graph.
+                logging.debug("Skipping package '%s' unable to load: %s", pkg.name, err)
+                continue
             # Checks package respects module filter and avoid duplicate names
             # that could be caused by packages in multiple formats.
             if pkg.module == args.module and pkg.name not in packages:
@@ -1568,6 +1576,10 @@ def action_query(args, config):
             f"(supported keys are: {', '.join(supported_keys)})"
         )
 
+    parsed = parse_buildfiles(
+        config,
+        [pkg for pkg in pkglist if not args.formats or pkg.format in args.formats],
+    )
     for pkg in pkglist:
         # Skip package if format is not selected by user
         if args.formats and pkg.format not in args.formats:
@@ -1580,7 +1592,12 @@ def action_query(args, config):
 
         logging.debug("Loading package %s", pkg.name)
         try:
-            pkg.load()
+            preparsed = parsed.get(pkg.buildfile)
+            # The build file has already been found wrong by parse_buildfiles(). Report
+            # its error like any other loading error and skip the package.
+            if isinstance(preparsed, RiftError):
+                raise preparsed
+            pkg.load(preparsed=preparsed)
         except RiftError as exp:
             logging.error("%s: %s", pkg.name, str(exp))
             continue

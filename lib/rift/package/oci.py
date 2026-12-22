@@ -92,7 +92,7 @@ class PackageOCI(Package):
         if not self.release:
             raise RiftError("Unable to load oci release from metadata")
 
-    def load(self, infopath=None):
+    def load(self, infopath=None, preparsed=None):
         """Load package metadata, check its content and load Containerfile."""
         # load infos.yaml with parent class
         super().load(infopath)

@@ -6,11 +6,12 @@ import os
 import shutil
 from unittest.mock import patch
 
+from rift import RiftError
 from rift.graph import PackagesDependencyGraph
 from rift.package.oci import PackageOCI
 from rift.package.rpm import PackageRPM
 
-from .test_utils import RiftProjectTestCase, SubPackage, read_file
+from .test_utils import RiftProjectTestCase, SubPackage, read_file, read_files
 
 
 class GraphTest(RiftProjectTestCase):
@@ -24,9 +25,9 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name=pkg_name)
         package_rpm = PackageRPM(pkg_name, self.config, self.staff, self.modules)
         package_oci = PackageOCI(pkg_name, self.config, self.staff, self.modules)
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -53,7 +54,7 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name=pkg_name, formats=["rpm"])
         package_rpm = PackageRPM(pkg_name, self.config, self.staff, self.modules)
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -98,9 +99,9 @@ class GraphTest(RiftProjectTestCase):
         os.unlink(packages["failed"].metafile)
         # Build packages graph
         with self.assertLogs(level="WARNING") as cm:
-            # mock Mock.read_spec to return spec file content directly read on host
+            # mock Mock.read_specs to return spec file content directly read on host
             with patch("rift.package.rpm.Mock") as mock_mock:
-                mock_mock.return_value.read_spec = read_file
+                mock_mock.return_value.read_specs = read_files
                 graph = PackagesDependencyGraph.from_project(
                     self.config, self.staff, self.modules
                 )
@@ -123,13 +124,61 @@ class GraphTest(RiftProjectTestCase):
         for node in graph.nodes:
             self.assertEqual(node.package.name, "success")
 
+    def test_packages_wrong_spec(self):
+        """Test graph build with only one mock execution despite wrong spec"""
+        for name in ["success", "failed"]:
+            self.make_pkg(name=name, formats=["rpm"])
+
+        def read_specs(filepaths):
+            results = read_files(filepaths)
+            for filepath in filepaths:
+                if filepath.endswith("failed.spec"):
+                    results[filepath] = RiftError("wrong spec")
+            return results
+
+        with self.assertLogs(level="WARNING") as cm:
+            with patch("rift.package.rpm.Mock") as mock_mock:
+                mock_mock.return_value.read_specs.side_effect = read_specs
+                graph = PackagesDependencyGraph.from_project(
+                    self.config, self.staff, self.modules
+                )
+        self.assertEqual(
+            cm.output,
+            ["WARNING:root:Skipping package 'failed' unable to load: wrong spec"],
+        )
+        self.assertEqual([node.package.name for node in graph.nodes], ["success"])
+        mock_mock.return_value.init.assert_called_once()
+        mock_mock.return_value.read_specs.assert_called_once()
+        mock_mock.return_value.read_spec.assert_not_called()
+
+    def test_packages_missing_spec_result(self):
+        """Test graph build reads spec alone when it has no result with others"""
+        for name in ["pkg1", "pkg2"]:
+            self.make_pkg(name=name, formats=["rpm"])
+
+        def read_specs(filepaths):
+            return read_files([path for path in filepaths if "pkg1" in path])
+
+        with patch("rift.package.rpm.Mock") as mock_mock:
+            mock_mock.return_value.read_specs.side_effect = read_specs
+            mock_mock.return_value.read_spec.side_effect = read_file
+            graph = PackagesDependencyGraph.from_project(
+                self.config, self.staff, self.modules
+            )
+        self.assertCountEqual(
+            [node.package.name for node in graph.nodes], ["pkg1", "pkg2"]
+        )
+        mock_mock.return_value.read_spec.assert_called_once_with(
+            os.path.join(self.packagesdir, "pkg2", "pkg2.spec")
+        )
+
     def test_dump(self):
         """Test graph dump"""
         pkg_name = "fake"
         self.make_pkg(name=pkg_name)
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -153,9 +202,9 @@ class GraphTest(RiftProjectTestCase):
         """Test solve with package not in graph"""
         pkg_name = "one"
         self.make_pkg(name=pkg_name)
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -174,9 +223,9 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name="my-software", metadata={"depends": ["libone"]})
 
         # Load graph
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -252,9 +301,9 @@ class GraphTest(RiftProjectTestCase):
         )
 
         def load_graph():
-            # mock Mock.read_spec to return spec file content directly read on host
+            # mock Mock.read_specs to return spec file content directly read on host
             with patch("rift.package.rpm.Mock") as mock_mock:
-                mock_mock.return_value.read_spec = read_file
+                mock_mock.return_value.read_specs = read_files
                 graph = PackagesDependencyGraph.from_project(
                     self.config, self.staff, self.modules
                 )
@@ -364,9 +413,9 @@ class GraphTest(RiftProjectTestCase):
         )
 
         def load_graph():
-            # mock Mock.read_spec to return spec file content directly read on host
+            # mock Mock.read_specs to return spec file content directly read on host
             with patch("rift.package.rpm.Mock") as mock_mock:
-                mock_mock.return_value.read_spec = read_file
+                mock_mock.return_value.read_specs = read_files
                 graph = PackagesDependencyGraph.from_project(
                     self.config, self.staff, self.modules
                 )
@@ -409,9 +458,9 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name="libthree", metadata={"depends": "libone"})
 
         # Load graph
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -441,9 +490,9 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name="my-software", metadata={"depends": ["libone"]})
 
         # Load graph
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -474,9 +523,9 @@ class GraphTest(RiftProjectTestCase):
         self.make_pkg(name="my-software", metadata={"depends": ["libone"]})
 
         # Load graph
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
@@ -518,9 +567,9 @@ class GraphTest(RiftProjectTestCase):
         )
 
         # Load graph
-        # mock Mock.read_spec to return spec file content directly read on host
+        # mock Mock.read_specs to return spec file content directly read on host
         with patch("rift.package.rpm.Mock") as mock_mock:
-            mock_mock.return_value.read_spec = read_file
+            mock_mock.return_value.read_specs = read_files
             graph = PackagesDependencyGraph.from_project(
                 self.config, self.staff, self.modules
             )
